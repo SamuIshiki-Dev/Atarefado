@@ -1,7 +1,10 @@
-import tkinter as tk
-from tkinter import messagebox
 import json
 import os
+import tkinter as tk
+from datetime import datetime
+from threading import Thread
+from tkinter import messagebox
+from urllib.request import Request, urlopen
 
 
 # ==========================================
@@ -17,14 +20,11 @@ PASTA_DADOS = os.path.join(
 
 os.makedirs(PASTA_DADOS, exist_ok=True)
 
-ARQUIVO_TAREFAS = os.path.join(
-    PASTA_DADOS,
-    "tarefas.json"
-)
+ARQUIVO_TAREFAS = os.path.join(PASTA_DADOS, "tarefas.json")
 
 
 # ==========================================
-# CARREGAR TAREFAS
+# CARREGAR E SALVAR TAREFAS
 # ==========================================
 
 def carregar_tarefas():
@@ -32,19 +32,43 @@ def carregar_tarefas():
         try:
             with open(ARQUIVO_TAREFAS, "r", encoding="utf-8") as arquivo:
                 return json.load(arquivo)
-        except:
+        except (OSError, ValueError):
             return []
 
     return []
 
 
-# ==========================================
-# SALVAR TAREFAS
-# ==========================================
-
 def salvar_tarefas():
     with open(ARQUIVO_TAREFAS, "w", encoding="utf-8") as arquivo:
         json.dump(tarefas, arquivo, ensure_ascii=False, indent=4)
+
+
+# ==========================================
+# ENVIAR CONCLUSÃO AO N8N
+# ==========================================
+
+def enviar_conclusao(url, texto, horario):
+    dados = {
+        "tarefa": texto,
+        "concluida_em": horario
+    }
+
+    try:
+        requisicao = Request(
+            url,
+            data=json.dumps(dados, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST"
+        )
+
+        with urlopen(requisicao, timeout=10) as resposta:
+            print(f"n8n recebeu a tarefa '{texto}' (HTTP {resposta.status}).")
+
+    except (OSError, ValueError) as erro:
+        print(
+            f"A tarefa '{texto}' foi salva no Atarefado, "
+            f"mas o envio ao n8n falhou: {erro}"
+        )
 
 
 # ==========================================
@@ -62,14 +86,37 @@ def atualizar_contador():
 
 
 # ==========================================
-# MARCAR/DESMARCAR TAREFA
+# MARCAR OU DESMARCAR TAREFA
 # ==========================================
 
 def alterar_tarefa(indice):
-    tarefas[indice]["concluida"] = not tarefas[indice]["concluida"]
+    tarefa = tarefas[indice]
+    tarefa["concluida"] = not tarefa["concluida"]
 
     salvar_tarefas()
     atualizar_lista()
+
+    # Ao reabrir uma tarefa, basta atualizar o estado local.
+    if not tarefa["concluida"]:
+        return
+
+    horario = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
+    url = os.getenv("ATAREFADO_WEBHOOK_URL", "").strip()
+
+    if not url:
+        messagebox.showwarning(
+            NOME_APP,
+            "Tarefa concluída e salva no Atarefado.\n\n"
+            "Para registrar a conclusão na planilha, configure "
+            "ATAREFADO_WEBHOOK_URL e abra o aplicativo novamente."
+        )
+        return
+
+    # Envia em segundo plano para a janela continuar respondendo.
+    Thread(
+        target=enviar_conclusao,
+        args=(url, tarefa["texto"], horario)
+    ).start()
 
 
 # ==========================================
@@ -84,7 +131,6 @@ def excluir_tarefa(indice):
 
     if resposta:
         tarefas.pop(indice)
-
         salvar_tarefas()
         atualizar_lista()
 
@@ -100,7 +146,7 @@ def limpar_concluidas():
 
     if concluidas == 0:
         messagebox.showinfo(
-            "Atarefado",
+            NOME_APP,
             "Não existem tarefas concluídas para limpar."
         )
         return
@@ -115,7 +161,6 @@ def limpar_concluidas():
             tarefa for tarefa in tarefas
             if not tarefa["concluida"]
         ]
-
         salvar_tarefas()
         atualizar_lista()
 
@@ -129,7 +174,7 @@ def adicionar_tarefa():
 
     if texto == "":
         messagebox.showwarning(
-            "Atarefado",
+            NOME_APP,
             "Digite uma tarefa antes de adicionar."
         )
         return
@@ -140,12 +185,10 @@ def adicionar_tarefa():
     }
 
     tarefas.append(nova_tarefa)
-
     entrada_tarefa.delete(0, tk.END)
 
     salvar_tarefas()
     atualizar_lista()
-
     entrada_tarefa.focus()
 
 
@@ -154,12 +197,10 @@ def adicionar_tarefa():
 # ==========================================
 
 def atualizar_lista():
-
     for widget in lista_frame.winfo_children():
         widget.destroy()
 
     if len(tarefas) == 0:
-
         mensagem = tk.Label(
             lista_frame,
             text="Nenhuma tarefa adicionada ainda.",
@@ -167,31 +208,26 @@ def atualizar_lista():
             fg="#777777",
             bg="#f5f5f5"
         )
-
         mensagem.pack(pady=40)
 
     else:
-
         for indice, tarefa in enumerate(tarefas):
-
             linha = tk.Frame(
                 lista_frame,
                 bg="white",
                 bd=1,
                 relief="solid"
             )
+            linha.pack(fill="x", padx=5, pady=5)
 
-            linha.pack(
-                fill="x",
-                padx=5,
-                pady=5
-            )
-
-            # Checkbox visual
             if tarefa["concluida"]:
                 simbolo = "☑"
+                texto_cor = "#888888"
+                fonte = ("Segoe UI", 11, "overstrike")
             else:
                 simbolo = "☐"
+                texto_cor = "#222222"
+                fonte = ("Segoe UI", 11)
 
             checkbox = tk.Button(
                 linha,
@@ -205,19 +241,7 @@ def atualizar_lista():
                 bd=0,
                 cursor="hand2"
             )
-
-            checkbox.pack(
-                side="left",
-                padx=(8, 2)
-            )
-
-            # Texto da tarefa
-            if tarefa["concluida"]:
-                texto_cor = "#888888"
-                fonte = ("Segoe UI", 11, "overstrike")
-            else:
-                texto_cor = "#222222"
-                fonte = ("Segoe UI", 11)
+            checkbox.pack(side="left", padx=(8, 2))
 
             texto = tk.Label(
                 linha,
@@ -227,15 +251,8 @@ def atualizar_lista():
                 bg="white",
                 anchor="w"
             )
+            texto.pack(side="left", fill="x", expand=True, pady=12)
 
-            texto.pack(
-                side="left",
-                fill="x",
-                expand=True,
-                pady=12
-            )
-
-            # Botão excluir
             botao_excluir = tk.Button(
                 linha,
                 text="✕",
@@ -248,11 +265,7 @@ def atualizar_lista():
                 bd=0,
                 cursor="hand2"
             )
-
-            botao_excluir.pack(
-                side="right",
-                padx=10
-            )
+            botao_excluir.pack(side="right", padx=10)
 
     atualizar_contador()
 
@@ -262,13 +275,9 @@ def atualizar_lista():
 # ==========================================
 
 janela = tk.Tk()
-
 janela.title(NOME_APP)
-
 janela.geometry("650x650")
-
 janela.minsize(550, 500)
-
 janela.configure(bg="#f5f5f5")
 
 
@@ -283,11 +292,7 @@ titulo = tk.Label(
     fg="#222222",
     bg="#f5f5f5"
 )
-
-titulo.pack(
-    pady=(25, 5)
-)
-
+titulo.pack(pady=(25, 5))
 
 subtitulo = tk.Label(
     janela,
@@ -296,26 +301,15 @@ subtitulo = tk.Label(
     fg="#777777",
     bg="#f5f5f5"
 )
-
-subtitulo.pack(
-    pady=(0, 20)
-)
+subtitulo.pack(pady=(0, 20))
 
 
 # ==========================================
 # ÁREA PARA ADICIONAR TAREFA
 # ==========================================
 
-area_adicionar = tk.Frame(
-    janela,
-    bg="#f5f5f5"
-)
-
-area_adicionar.pack(
-    fill="x",
-    padx=30
-)
-
+area_adicionar = tk.Frame(janela, bg="#f5f5f5")
+area_adicionar.pack(fill="x", padx=30)
 
 entrada_tarefa = tk.Entry(
     area_adicionar,
@@ -323,15 +317,7 @@ entrada_tarefa = tk.Entry(
     relief="solid",
     bd=1
 )
-
-entrada_tarefa.pack(
-    side="left",
-    fill="x",
-    expand=True,
-    ipady=8,
-    padx=(0, 10)
-)
-
+entrada_tarefa.pack(side="left", fill="x", expand=True, ipady=8, padx=(0, 10))
 
 botao_adicionar = tk.Button(
     area_adicionar,
@@ -347,17 +333,9 @@ botao_adicionar = tk.Button(
     pady=8,
     cursor="hand2"
 )
+botao_adicionar.pack(side="right")
 
-botao_adicionar.pack(
-    side="right"
-)
-
-
-# Permitir adicionar usando ENTER
-entrada_tarefa.bind(
-    "<Return>",
-    lambda evento: adicionar_tarefa()
-)
+entrada_tarefa.bind("<Return>", lambda evento: adicionar_tarefa())
 
 
 # ==========================================
@@ -371,28 +349,15 @@ contador = tk.Label(
     fg="#777777",
     bg="#f5f5f5"
 )
-
-contador.pack(
-    pady=15
-)
+contador.pack(pady=15)
 
 
 # ==========================================
 # LISTA DE TAREFAS
 # ==========================================
 
-container_lista = tk.Frame(
-    janela,
-    bg="#f5f5f5"
-)
-
-container_lista.pack(
-    fill="both",
-    expand=True,
-    padx=25,
-    pady=(0, 10)
-)
-
+container_lista = tk.Frame(janela, bg="#f5f5f5")
+container_lista.pack(fill="both", expand=True, padx=25, pady=(0, 10))
 
 canvas = tk.Canvas(
     container_lista,
@@ -406,43 +371,17 @@ barra_rolagem = tk.Scrollbar(
     command=canvas.yview
 )
 
-lista_frame = tk.Frame(
-    canvas,
-    bg="#f5f5f5"
-)
-
-
+lista_frame = tk.Frame(canvas, bg="#f5f5f5")
 lista_frame.bind(
     "<Configure>",
-    lambda evento: canvas.configure(
-        scrollregion=canvas.bbox("all")
-    )
+    lambda evento: canvas.configure(scrollregion=canvas.bbox("all"))
 )
 
+canvas.create_window((0, 0), window=lista_frame, anchor="nw")
+canvas.configure(yscrollcommand=barra_rolagem.set)
 
-canvas.create_window(
-    (0, 0),
-    window=lista_frame,
-    anchor="nw"
-)
-
-
-canvas.configure(
-    yscrollcommand=barra_rolagem.set
-)
-
-
-canvas.pack(
-    side="left",
-    fill="both",
-    expand=True
-)
-
-
-barra_rolagem.pack(
-    side="right",
-    fill="y"
-)
+canvas.pack(side="left", fill="both", expand=True)
+barra_rolagem.pack(side="right", fill="y")
 
 
 # ==========================================
@@ -460,10 +399,7 @@ botao_limpar = tk.Button(
     relief="flat",
     cursor="hand2"
 )
-
-botao_limpar.pack(
-    pady=(0, 20)
-)
+botao_limpar.pack(pady=(0, 20))
 
 
 # ==========================================
@@ -471,9 +407,7 @@ botao_limpar.pack(
 # ==========================================
 
 tarefas = carregar_tarefas()
-
 atualizar_lista()
-
 entrada_tarefa.focus()
 
 janela.mainloop()
